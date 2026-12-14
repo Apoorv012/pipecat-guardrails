@@ -1,0 +1,51 @@
+# Once a week, run the end-to-end evals in evals/ against Pipecat's main branch: the real voice
+# examples, with Sarvam speech, the Jev classifier and an OpenAI-compatible LLM. Every run makes
+# paid API calls, so this is not part of nightly.yml. To run it at any other time, such as
+# before a release, use "Run workflow" on the Actions tab.
+#
+# Skipped unless the secrets SARVAM_API_KEY, TYPESAFE_API_KEY and OPENAI_API_KEY are set.
+# OPENAI_BASE_URL and OPENAI_MODEL can be repository variables or secrets (unset means OpenAI,
+# gpt-4.1).
+#
+# A failing scheduled run emails whoever last changed the cron line below.
+name: Evals
+
+on:
+  schedule:
+    - cron: "30 4 * * 1"   # Mondays, 04:30 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIPECAT_MAIN: git+https://github.com/pipecat-ai/pipecat.git@main
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    env:
+      SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+      TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL || secrets.OPENAI_BASE_URL }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL || secrets.OPENAI_MODEL || 'gpt-4.1' }}
+      HAS_KEYS: ${{ secrets.SARVAM_API_KEY != '' && secrets.TYPESAFE_API_KEY != '' && secrets.OPENAI_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        if: env.HAS_KEYS == 'true'
+      - uses: astral-sh/setup-uv@v7
+        if: env.HAS_KEYS == 'true'
+      - name: Install with Pipecat main
+        if: env.HAS_KEYS == 'true'
+        run: |
+          uv sync --locked --group evals --extra jev
+          uv pip install "pipecat-ai[sarvam,webrtc,silero,runner,cli,jev] @ $PIPECAT_MAIN"
+      - name: Run the evals
+        if: env.HAS_KEYS == 'true'
+        run: uv run --no-sync pipecat eval suite evals/manifest.yaml
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: eval-logs
+          path: .eval-runs/

@@ -29,6 +29,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   without asking your doctor" before the model saw them. On the sample, F1 went from 0.96 to
   1.00 with Jev, with nothing new missed ([results](docs/eval/README.md)).
 - Tested with Pipecat 1.18.0.
+- In CI, the end-to-end evals run weekly (or by hand) instead of every night, because each run
+  makes paid API calls. The nightly tests and type check are unchanged.
 
 ## [0.3.2] - 2026-12-14
 

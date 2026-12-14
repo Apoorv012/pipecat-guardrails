@@ -153,8 +153,8 @@ pip install "pipecat-guardrails[jev]"   # also installs the TypeSafe Jev classif
 Requires Python 3.11+ and Pipecat 1.12 or later (installed automatically).
 
 **Tested with Pipecat v1.18.0.** CI runs the tests on the oldest supported version (1.12) and on
-the locked one, and a nightly job runs them, plus the end-to-end evals, against Pipecat's latest
-release and its `main` branch.
+the locked one, and a nightly job runs them against Pipecat's latest release and its `main`
+branch. The end-to-end evals run weekly against `main`.
 
 ## Policies: checks that need understanding
 
