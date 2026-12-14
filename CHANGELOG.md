@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   out and don't count towards `history_turns`.
 - When earlier text is sent, each policy question starts with a note to judge only the reply.
 - `examples/health_bot.py` passes its conversation to the guard.
+- In the examples, a model alone now decides medical advice. The `no-med-advice:terms` word
+  list is used only in rules-only setups: it blocked safe replies such as "don't stop taking it
+  without asking your doctor" before the model saw them. On the sample, F1 went from 0.96 to
+  1.00 with Jev, with nothing new missed ([results](docs/eval/README.md)).
 - Tested with Pipecat 1.18.0.
 
 ## [0.3.2] - 2026-12-14

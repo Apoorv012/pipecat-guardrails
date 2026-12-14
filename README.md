@@ -194,6 +194,9 @@ Each sentence goes through up to three layers, and stops at the first one that i
 3. **Judge** (optional): any OpenAI-compatible LLM gives the final yes or no for the policies
    that are still open.
 
+- **Don't keep a word list next to a policy for the same thing.** A rule that blocks skips the
+  classifier, so a banned "stop taking" also blocks "don't stop taking it without asking your
+  doctor". Use rules for exact names and personal data, and let the model decide meaning.
 - Use a classifier, a judge, or both. Both are Pipecat classifiers (`pipecat.classifiers`), so
   any classifier Pipecat supports works, and you can subclass `BaseClassifier` for your own.
 - **Give them the conversation.** "Yes, that's fine." is harmless until you know the question
@@ -239,8 +242,9 @@ rule `no-med-advice:terms` counts for the label `no-med-advice`, so rules and po
 scored on the same question.
 
 A sample dataset (a health bot in English and Hinglish) and four guards, from rules only to all
-three layers, are in [`examples/eval/`](examples/eval/). On it, adding the Jev classifier to the
-rules raised F1 from 0.70 to 0.96 at about 310 ms per check ([results](docs/eval/README.md)):
+three layers, are in [`examples/eval/`](examples/eval/). On its 47 replies, letting the Jev
+classifier decide medical advice instead of a word list raised F1 from 0.70 to 1.00, at about
+315 ms per check ([results and limits](docs/eval/README.md)):
 
 ```bash
 uv run pipecat-guardrails eval examples/eval/sample.jsonl --guard examples/eval/guards.py:rules_only

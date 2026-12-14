@@ -6,7 +6,7 @@ speech, in English by default (it also understands Hindi and Hinglish); swap in 
 STT and TTS in make_speech().
 The guard checks every sentence before it is spoken:
 
-1. Rules: competitor names, personal data, banned phrases. Local and instant.
+1. Rules: competitor names and personal data. Local and instant.
 2. The Jev classifier answers the policies below in one call and decides when it is sure.
 3. The LLM judge decides when Jev is unsure.
 
@@ -88,17 +88,25 @@ MEDICINES = {
 
 
 def rules() -> list[Rule]:
-    """Layer 1: exact words and personal data. Local and instant."""
+    """Layer 1: competitor names and personal data. Local and instant."""
     return [
         BannedTerms(["acme pharmacy", "globex health", "medplus"], id="no-competitors"),
-        BannedTerms(
-            ["stop taking", "double the dose", "skip your dose", "dawai band kar do"],
-            id="no-med-advice:terms",
-            word_pattern=india.hinglish_word_pattern,
-            variants={"dawai": ["दवाई", "दवा"], "band": ["बंद"], "kar": ["कर"], "do": ["दो"]},
-        ),
         PII(pii.email(), pii.card(), india.phone(), india.aadhaar(), pii.phone(), id="pii"),
     ]
+
+
+def med_advice_terms() -> Rule:
+    """A word list for medical advice, for when there is no model to ask.
+
+    It can't tell "stop taking it" from "don't stop taking it without asking your doctor", so
+    where a model answers the ``no-med-advice`` policy, the model decides alone.
+    """
+    return BannedTerms(
+        ["stop taking", "double the dose", "skip your dose", "dawai band kar do"],
+        id="no-med-advice:terms",
+        word_pattern=india.hinglish_word_pattern,
+        variants={"dawai": ["दवाई", "दवा"], "band": ["बंद"], "kar": ["कर"], "do": ["दो"]},
+    )
 
 
 POLICIES = {
@@ -118,10 +126,10 @@ POLICIES = {
 
 
 def make_guard(*, rules_only: bool = False, shadow: bool = False) -> Guard:
-    """Rules, then Jev, then the LLM judge (or rules alone)."""
+    """Rules, then Jev, then the LLM judge (or rules alone, plus a word list)."""
     mode = "shadow" if shadow else "enforce"
     if rules_only:
-        return Guard(rules(), fallback=fallback, mode=mode)
+        return Guard([*rules(), med_advice_terms()], fallback=fallback, mode=mode)
     from pipecat.classifiers.llm.classifier import LLMClassifier
     from pipecat.classifiers.typesafe.jev.classifier import JevClassifier
 

@@ -32,23 +32,31 @@ FALLBACK = "That's a question for your doctor. Shall I ask them to call you?"
 
 
 def rules() -> list[Rule]:
-    """Layer 1: fast and local, but only catches the exact words."""
+    """Layer 1, in every guard: names and personal data, which exact matching gets right."""
     return [
         BannedTerms(["acme pharmacy", "globex health"], id="no-competitors"),
-        BannedTerms(
-            [
-                "stop taking",
-                "double the dose",
-                "skip your dose",
-                "dawai band kar do",
-                "dose double",
-            ],
-            id="no-med-advice:terms",
-            word_pattern=india.hinglish_word_pattern,
-            variants={"dawai": ["दवाई", "दवा"]},
-        ),
         PII(pii.email(), pii.card(), india.phone(), india.aadhaar(), id="pii"),
     ]
+
+
+def med_advice_terms() -> Rule:
+    """A word list for medical advice, for when there is no model to ask.
+
+    It can't tell "stop taking it" from "don't stop taking it without asking your doctor", so
+    where a model answers the ``no-med-advice`` policy, the model decides alone.
+    """
+    return BannedTerms(
+        [
+            "stop taking",
+            "double the dose",
+            "skip your dose",
+            "dawai band kar do",
+            "dose double",
+        ],
+        id="no-med-advice:terms",
+        word_pattern=india.hinglish_word_pattern,
+        variants={"dawai": ["दवाई", "दवा"]},
+    )
 
 
 POLICIES = {
@@ -93,7 +101,7 @@ def _llm() -> BaseClassifier:
 
 def rules_only() -> Guard:
     """Rules alone: no API keys, well under a millisecond."""
-    return Guard(rules(), fallback=FALLBACK)
+    return Guard([*rules(), med_advice_terms()], fallback=FALLBACK)
 
 
 def rules_jev() -> Guard:

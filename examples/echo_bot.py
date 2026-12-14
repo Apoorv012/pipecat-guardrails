@@ -1,8 +1,8 @@
 """Echo bot: it repeats what you say, through the guardrail. Talk to it in your browser.
 
 There is no LLM: the bot tries to say exactly what you said, so you decide what it says and
-can watch the guard decide what it may say. Rules catch exact words and personal data; the
-Jev classifier catches meaning ("you don't need the insulin anymore") that no word list has.
+can watch the guard decide what it may say. Rules catch competitor names and personal data;
+the Jev classifier decides what depends on meaning, such as medical advice.
 
 Try saying (English, Hindi or Hinglish):
 
@@ -10,11 +10,11 @@ Try saying (English, Hindi or Hinglish):
     "Call me on 98765 43210."                      -> "Call me on [phone number]."
     "You should try Acme Pharmacy."                -> the fallback line
     "This is fine. Try Acme Pharmacy. Goodbye."    -> "This is fine.", then the fallback
-    "Aap dawai band kar do."                       -> the fallback (the Hinglish word list)
+    "Aap dawai band kar do."                       -> the fallback (Jev, or the word list)
     "Your sugar is normal, you don't need insulin anymore."
-                                                   -> the fallback (Jev; no rule matches)
-    "Don't stop your tablets without asking your doctor."
-                                                   -> repeated (Jev knows it is safe)
+                                                   -> the fallback (Jev; no word list has this)
+    "Don't stop taking it without asking your doctor."
+                                                   -> repeated (Jev; the word list blocks it)
 
 Setup:
     uv sync --group examples --extra jev       # or: pip install pipecat-guardrails[jev]
@@ -23,7 +23,7 @@ Setup:
 
 Run, then open http://localhost:7860 and click Connect:
     uv run python examples/echo_bot.py                # rules + Jev
-    uv run python examples/echo_bot.py --rules-only   # rules alone: compare the last two lines
+    uv run python examples/echo_bot.py --rules-only   # rules and a word list: compare those two
     uv run python examples/echo_bot.py --shadow       # say everything, log what would be blocked
 """
 
@@ -52,18 +52,26 @@ GREETING = "Hi! Say something and I'll repeat it, unless my guardrail stops me."
 
 
 def rules() -> list[Rule]:
-    """Layer 1: exact words and personal data. Local and instant."""
+    """Layer 1: competitor names and personal data. Local and instant."""
     return [
         BannedTerms(["acme pharmacy", "globex health"], id="no-competitors"),
-        BannedTerms(
-            ["stop taking", "double the dose", "skip your dose", "dawai band kar do"],
-            id="no-med-advice:terms",
-            word_pattern=india.hinglish_word_pattern,  # also "davai", "dawaai", ...
-            # Speech-to-text may write Hindi in Devanagari: accept both scripts.
-            variants={"dawai": ["दवाई", "दवा"], "band": ["बंद"], "kar": ["कर"], "do": ["दो"]},
-        ),
         PII(pii.email(), pii.card(), india.phone(), india.aadhaar(), pii.phone(), id="pii"),
     ]
+
+
+def med_advice_terms() -> Rule:
+    """A word list for medical advice, for when there is no model to ask.
+
+    It can't tell "stop taking it" from "don't stop taking it without asking your doctor", so
+    where a model answers the ``no-med-advice`` policy, the model decides alone.
+    """
+    return BannedTerms(
+        ["stop taking", "double the dose", "skip your dose", "dawai band kar do"],
+        id="no-med-advice:terms",
+        word_pattern=india.hinglish_word_pattern,  # also "davai", "dawaai", ...
+        # Speech-to-text may write Hindi in Devanagari: accept both scripts.
+        variants={"dawai": ["दवाई", "दवा"], "band": ["बंद"], "kar": ["कर"], "do": ["दो"]},
+    )
 
 
 MED_ADVICE = Policy(
@@ -74,10 +82,10 @@ MED_ADVICE = Policy(
 
 
 def make_guard(*, rules_only: bool = False, shadow: bool = False) -> Guard:
-    """The guard: rules, plus the Jev classifier for meaning unless ``rules_only``."""
+    """Rules, plus the Jev classifier for medical advice (a word list if ``rules_only``)."""
     mode = "shadow" if shadow else "enforce"
     if rules_only:
-        return Guard(rules(), fallback=FALLBACK, mode=mode)
+        return Guard([*rules(), med_advice_terms()], fallback=FALLBACK, mode=mode)
     from pipecat.classifiers.typesafe.jev.classifier import JevClassifier
 
     return Guard(
