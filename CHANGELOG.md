@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-14
+
 ### Added
 - End-to-end evals in `evals/`, run with Pipecat's eval harness
   (`pipecat eval suite evals/manifest.yaml`). They start `examples/echo_bot.py` and check the
@@ -145,7 +147,8 @@ classifier / LLM-judge layers come in later releases.
 ### Added
 - Package structure, CI and release workflow. No guardrail functionality yet.
 
-[Unreleased]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.2.0...v0.2.1
