@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from collections import deque
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 from loguru import logger
+from pipecat.classifiers.base_classifier import BaseClassifier
 from pipecat.frames.frames import (
     AggregatedTextFrame,
     CancelFrame,
@@ -21,12 +23,19 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    MetricsFrame,
     SystemFrame,
     TextFrame,
+    TTSSpeakFrame,
     TTSTextFrame,
 )
+from pipecat.metrics.metrics import MetricsData, ProcessingMetricsData
 from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frame_processor import (
+    FrameDirection,
+    FrameProcessor,
+    FrameProcessorSetup,
+)
 
 from pipecat_guardrails.guard import Guard
 from pipecat_guardrails.pipecat._compat import SENTENCE, text_type_of
@@ -58,18 +67,19 @@ class _Pending:
     """One item waiting to be released, in order (sentence strategy).
 
     Either a frame that only keeps its place (``frame``), or text being checked
-    (``check``): a sentence of the reply (with ``source`` when it arrived as a unit), or an
-    unspoken ``skip_tts`` frame (``unspoken``), which is checked on its own.
+    (``check``): a sentence of the reply (with ``source`` when it arrived as a unit), or a
+    frame that is not part of the reply and is checked on its own (``alone``): an unspoken
+    ``skip_tts`` text frame or a ``TTSSpeakFrame``.
     """
 
     reply: int
     text: str = ""
     context: CheckContext | None = None
-    source: TextFrame | None = None
+    source: TextFrame | TTSSpeakFrame | None = None
     frame: Frame | None = None
     skip_tts: bool | None = None
     check: asyncio.Task[Verdict] | None = None
-    unspoken: bool = False
+    alone: bool = False
     holds_slot: bool = False  # its check took one of the max_parallel_checks slots
 
 
@@ -113,7 +123,8 @@ class OutputGuardProcessor(FrameProcessor):
     reply. It is safer for rules that need the whole reply, at the cost of latency.
 
     Frames other than LLM text pass through unchanged and keep their order relative to
-    the text: function calls, ``TTSSpeakFrame``s written by your own code, and so on. Text
+    the text: function calls, ``TTSSpeakFrame``s written by your own code (unless
+    ``check_tts_speak=True``), and so on. Text
     held when such a frame arrives is checked and passed on first. Upstream frames and
     system frames (interruptions, metrics) pass straight through.
 
@@ -126,6 +137,17 @@ class OutputGuardProcessor(FrameProcessor):
     Events:
         on_violation(processor, verdict): a rule or policy fired. Also fires in shadow mode.
         on_check(processor, verdict): every check, including allowed ones.
+        on_check_error(processor, verdict): a rule, the classifier or the judge failed or
+            timed out; see ``verdict.errors``. Also fires when the text was let through
+            anyway. (``on_error`` is Pipecat's own event, for errors in the pipeline.)
+
+    When the pipeline starts, the classifier and judge are set up, so Jev's connection is
+    open before the first sentence. They are not closed when it ends, because a guard can be
+    shared between calls; call their ``cleanup()`` yourself when you are done with them.
+
+    With ``PipelineParams(enable_metrics=True)``, every check's duration is sent as a
+    ``MetricsFrame``: the total under this processor's name, and the classifier's and judge's
+    share under theirs.
 
     Note:
         With RTVI enabled, Pipecat sends raw LLM text to the client app before this
@@ -141,6 +163,7 @@ class OutputGuardProcessor(FrameProcessor):
         llm_context: LLMContext | None = None,
         abbreviations: Iterable[str] = DEFAULT_ABBREVIATIONS,
         max_parallel_checks: int = 5,
+        check_tts_speak: bool = False,
         **kwargs: Any,
     ):
         """Create the processor.
@@ -160,6 +183,10 @@ class OutputGuardProcessor(FrameProcessor):
                 the classifier and judge (and the calls wasted when a reply is blocked,
                 since checks still waiting are cancelled before they start). ``1`` checks
                 one sentence at a time.
+            check_tts_speak: Also check ``TTSSpeakFrame``s, the lines your own code makes
+                the bot say. Turn it on if they contain text you did not write, such as a
+                tool result. Each is checked on its own, and the fallback replaces it if it
+                is blocked; the LLM's reply is not affected.
             **kwargs: Passed to ``FrameProcessor``.
         """
         super().__init__(**kwargs)
@@ -176,6 +203,7 @@ class OutputGuardProcessor(FrameProcessor):
         if max_parallel_checks < 1:
             raise ValueError("max_parallel_checks must be at least 1")
         self._abbreviations = frozenset(abbreviations)
+        self._check_tts_speak = check_tts_speak
         self._check_slots = asyncio.Semaphore(max_parallel_checks)
         self._chunker = SentenceChunker(abbreviations=self._abbreviations)
         self._reply = 0  # id of the reply being received; bumped at each reply start
@@ -190,13 +218,43 @@ class OutputGuardProcessor(FrameProcessor):
         self._idle = asyncio.Event()
         self._idle.set()
         self._releaser: asyncio.Task[None] | None = None
+        self._connecting: asyncio.Task[None] | None = None
         self._register_event_handler("on_violation")
         self._register_event_handler("on_check")
+        self._register_event_handler("on_check_error")
 
     @property
     def guard(self) -> Guard:
         """The guard used for checks."""
         return self._guard
+
+    def can_generate_metrics(self) -> bool:
+        """Checks are timed, and reported when the pipeline has metrics enabled."""
+        return True
+
+    async def setup(self, setup: FrameProcessorSetup) -> None:
+        """Set up the classifier and judge, so they are connected before the first check.
+
+        A slow or failing setup does not hold up the call: after ``classifier_timeout`` it
+        carries on in the background, and checks connect by themselves if they have to.
+        """
+        await super().setup(setup)
+        if self._guard.classifier is not None or self._guard.judge is not None:
+            self._connecting = cast(
+                asyncio.Task[None], self.create_task(self._connect(), "guard-connect")
+            )
+            await asyncio.wait([self._connecting], timeout=self._guard.classifier_timeout)
+
+    async def _connect(self) -> None:
+        async def connect(layer: BaseClassifier) -> None:
+            try:
+                await layer.setup(self.task_manager)
+            except Exception as e:
+                logger.warning(f"pipecat-guardrails: could not set up {layer} ({e})")
+
+        # A dict, because one classifier can be both layers.
+        layers = dict.fromkeys(c for c in (self._guard.classifier, self._guard.judge) if c)
+        await asyncio.gather(*(connect(layer) for layer in layers))
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         """Check LLM text before passing it on; pass every other frame through."""
@@ -215,8 +273,10 @@ class OutputGuardProcessor(FrameProcessor):
             await self._handle_llm_text(frame)
         elif isinstance(frame, AggregatedTextFrame) and not isinstance(frame, TTSTextFrame):
             await self._handle_unit(frame)
-        elif type(frame) is TextFrame and frame.skip_tts:
-            await self._handle_unspoken_text(frame)
+        elif (type(frame) is TextFrame and frame.skip_tts) or (
+            isinstance(frame, TTSSpeakFrame) and self._check_tts_speak
+        ):
+            await self._handle_alone(frame)
         elif isinstance(frame, LLMFullResponseEndFrame):
             await self._flush()
             self._in_reply = False
@@ -239,6 +299,10 @@ class OutputGuardProcessor(FrameProcessor):
         """Cancel checks that are still running."""
         await super().cleanup()
         await self._stop_releasing()
+        if self._connecting is not None:
+            connecting, self._connecting = self._connecting, None
+            if not connecting.done():
+                await self.cancel_task(connecting)
 
     # --- incoming text -------------------------------------------------------------------
 
@@ -264,22 +328,22 @@ class OutputGuardProcessor(FrameProcessor):
         else:
             self._queue_check(frame.text, frame)
 
-    async def _handle_unspoken_text(self, frame: TextFrame) -> None:
-        """Check a ``skip_tts`` text frame on its own: drop it if blocked."""
+    async def _handle_alone(self, frame: TextFrame | TTSSpeakFrame) -> None:
+        """Check a frame that is not part of the LLM's reply on its own."""
+        text = frame.text.strip()
+        if not text:
+            await self._pass(frame)
+            return
+        if not self._in_reply:
+            self._reply_context = None  # the conversation may have moved on since the last one
+        context = self._check_context()
         if self._strategy == "sentence":
             self._flush_chunker()
-            if text := frame.text.strip():
-                context = self._check_context()
-                self._enqueue_check(_Pending(self._reply, text, context, frame, unspoken=True))
-            else:
-                self._enqueue(_Pending(self._reply, frame=frame))
+            self._enqueue_check(_Pending(self._reply, text, context, frame, alone=True))
             return
-        out = frame
-        if frame.text.strip():
-            verdict = await self._run_check(frame.text.strip(), self._check_context())
-            await self._report(verdict)
-            out = _unspoken_output(frame, verdict)
-        if out is not None:
+        verdict = await self._run_check(text, context)
+        await self._report(verdict)
+        if (out := _checked_alone(frame, verdict)) is not None:
             await self._pass(out)
 
     async def _pass(self, frame: Frame) -> None:
@@ -362,15 +426,15 @@ class OutputGuardProcessor(FrameProcessor):
         if item.frame is not None:
             await self.push_frame(item.frame)
             return
-        if not item.unspoken and item.reply == self._blocked_reply:
+        if not item.alone and item.reply == self._blocked_reply:
             return  # an earlier sentence of this reply was blocked
         verdict = await self._result(item)
         if verdict is None:
             return
         await self._report(verdict)
-        if item.unspoken:
+        if item.alone:
             assert item.source is not None
-            if (out := _unspoken_output(item.source, verdict)) is not None:
+            if (out := _checked_alone(item.source, verdict)) is not None:
                 await self.push_frame(out)
         elif verdict.blocked:
             await self._block(item.reply, verdict, item.skip_tts)
@@ -392,7 +456,7 @@ class OutputGuardProcessor(FrameProcessor):
     async def _block(self, reply: int, verdict: Verdict, skip_tts: bool | None) -> None:
         self._blocked_reply = reply
         for later in self._pending:  # cancel checks for the rest of this reply
-            if later.reply == reply and later.check is not None and not later.unspoken:
+            if later.reply == reply and later.check is not None and not later.alone:
                 later.check.cancel()
         if reply == self._reply:
             self._chunker.reset()
@@ -414,15 +478,23 @@ class OutputGuardProcessor(FrameProcessor):
 
     async def _interrupt(self, frame: InterruptionFrame, direction: FrameDirection) -> None:
         # Frames Pipecat marks uninterruptible (function-call progress and results)
-        # must survive an interruption, or the context misses the function call.
+        # must survive an interruption, or the context misses the function call. So must
+        # lines the app marked that way, but those still have to be checked.
         held = [h.frame for h in self._held if isinstance(h, _PassThrough)]
-        queued = [p.frame for p in self._pending if p.frame is not None]
-        kept = [f for f in held + queued if not getattr(f, "interruptible", True)]
+        queued = [(p.frame or p.source, p.alone) for p in self._pending if p.frame or p.alone]
+        kept = [
+            (f, unchecked)
+            for f, unchecked in [*((h, False) for h in held), *queued]
+            if not getattr(f, "interruptible", True)
+        ]
         await self._stop_releasing()
         self._new_reply()
         await self.push_frame(frame, direction)
-        for f in kept:
-            await self.push_frame(f)
+        for f, unchecked in kept:
+            if unchecked:
+                await self._handle_alone(cast(TextFrame | TTSSpeakFrame, f))
+            else:
+                await self._pass(cast(Frame, f))
 
     # --- checking ------------------------------------------------------------------------
 
@@ -452,6 +524,30 @@ class OutputGuardProcessor(FrameProcessor):
         await self._call_event_handler("on_check", verdict)
         if verdict.detected_action is not Action.ALLOW:
             await self._call_event_handler("on_violation", verdict)
+        if verdict.errors:
+            await self._call_event_handler("on_check_error", verdict)
+        if self.metrics_enabled and "total" in verdict.latency_ms:
+            await self.push_frame(MetricsFrame(data=self._metrics_data(verdict.latency_ms)))
+
+    def _metrics_data(self, latency_ms: Mapping[str, float]) -> list[MetricsData]:
+        data: list[MetricsData] = [
+            ProcessingMetricsData(processor=self.name, value=latency_ms["total"] / 1000)
+        ]
+        # Named after the classifier, as Pipecat does, so nothing is counted twice when
+        # values are added up per processor.
+        for layer, classifier in (
+            ("classifier", self._guard.classifier),
+            ("judge", self._guard.judge),
+        ):
+            if classifier is not None and layer in latency_ms:
+                data.append(
+                    ProcessingMetricsData(
+                        processor=classifier.name,
+                        model=classifier.model,
+                        value=latency_ms[layer] / 1000,
+                    )
+                )
+        return data
 
     async def _check_full_reply(self, held: list[_Held]) -> None:
         text = "".join(
@@ -532,16 +628,24 @@ def _spoken_messages(llm_context: LLMContext) -> tuple[Mapping[str, Any], ...]:
     )
 
 
-def _unspoken_output(frame: TextFrame, verdict: Verdict) -> TextFrame | None:
-    """What to pass on for a checked ``skip_tts`` frame: itself, a redacted copy, or nothing."""
+def _checked_alone(
+    frame: TextFrame | TTSSpeakFrame, verdict: Verdict
+) -> TextFrame | TTSSpeakFrame | None:
+    """What to pass on for a frame checked on its own: itself, a changed copy, or nothing.
+
+    A blocked line your code speaks is replaced by the fallback. A blocked ``skip_tts``
+    frame is dropped, because nobody would hear the fallback.
+    """
+    text = verdict.text
     if verdict.blocked:
-        return None
-    if verdict.text == verdict.original_text:
+        if not (isinstance(frame, TTSSpeakFrame) and verdict.fallback_text):
+            return None
+        text = verdict.fallback_text
+    elif text == verdict.original_text:
         return frame
-    redacted = TextFrame(verdict.text)
-    redacted.skip_tts = frame.skip_tts
-    redacted.append_to_context = frame.append_to_context
-    return redacted
+    changed = copy.copy(frame)  # keeps settings such as append_to_context and interruptible
+    changed.text = text
+    return changed
 
 
 def _crash_verdict(guard: Guard, text: str, error: Exception) -> Verdict:

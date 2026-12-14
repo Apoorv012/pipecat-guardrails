@@ -13,6 +13,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - With `strategy="sentence"`, the classifier and judge see the earlier sentences of the same
   reply, and are told to judge only the new one. `CheckContext.reply_so_far` does the same when
   you call `guard.check()` yourself.
+- `on_check_error` event on `OutputGuardProcessor`: a rule, the classifier or the judge failed
+  or timed out, even if the text was let through. (Pipecat already uses `on_error` for pipeline
+  errors.)
+- `OutputGuardProcessor(guard, check_tts_speak=True)` also checks `TTSSpeakFrame`s, the lines
+  your own code speaks. A blocked line is replaced by the fallback. Off by default.
+- With metrics enabled in the pipeline, each check's duration is sent as a `MetricsFrame`: the
+  total, and the classifier's and judge's share.
 - `examples/eval/context.jsonl`, 22 replies that need context to judge, and a `reply_so_far`
   field in eval datasets. With context, recall went from 0.50 to 1.00 for Jev and from 0.25 to
   1.00 for the LLM judge ([results](docs/eval/README.md#replies-that-need-context)).
@@ -23,6 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Only the text of history messages is sent. Images, audio and messages without text are left
   out and don't count towards `history_turns`.
 - When earlier text is sent, each policy question starts with a note to judge only the reply.
+- `OutputGuardProcessor` sets up the classifier and judge when the pipeline starts. Jev's
+  connection is then open before the first sentence, which made the first check about 75 ms
+  faster (383 to 309 ms, median of 6). It waits at most `classifier_timeout` for this.
 - `examples/health_bot.py` passes its conversation to the guard.
 - In the examples, a model alone now decides medical advice. The `no-med-advice:terms` word
   list is used only in rules-only setups: it blocked safe replies such as "don't stop taking it

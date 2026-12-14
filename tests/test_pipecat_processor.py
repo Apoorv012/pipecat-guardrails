@@ -14,10 +14,13 @@ from pipecat.frames.frames import (
     LLMFullResponseEndFrame,
     LLMFullResponseStartFrame,
     LLMTextFrame,
+    MetricsFrame,
     TextFrame,
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
 )
+from pipecat.metrics.metrics import ProcessingMetricsData
+from pipecat.pipeline.worker import PipelineParams
 from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
@@ -634,3 +637,191 @@ def test_history_from_two_places_is_an_error():
     context = CheckContext(history=[{"role": "user", "content": "hi"}])
     with pytest.raises(ValueError, match="not both"):
         OutputGuardProcessor(make_guard(), context=context, llm_context=LLMContext())
+
+
+# --- on_check_error ---------------------------------------------------------------------
+
+
+def errors_of(processor: OutputGuardProcessor) -> list[Verdict]:
+    """Collect the verdicts passed to ``on_check_error``."""
+    failed: list[Verdict] = []
+
+    @processor.event_handler("on_check_error")
+    async def on_check_error(proc: OutputGuardProcessor, verdict: Verdict) -> None:  # pyright: ignore[reportUnusedFunction]
+        failed.append(verdict)
+
+    return failed
+
+
+@pytest.mark.parametrize(("on_error", "said"), [("block", FALLBACK), ("allow", "Hello.")])
+async def test_failed_check_fires_on_check_error(on_error: Any, said: str):
+    guard = judged(FakeClassifier(error=RuntimeError("rate limit")), on_error=on_error)
+    processor = OutputGuardProcessor(guard)
+    failed = errors_of(processor)
+    down = await run(processor, reply("Hello."))
+    assert spoken(down) == [said]
+    [verdict] = failed
+    assert verdict.errors[0].layer == "judge"
+    assert "rate limit" in verdict.errors[0].message
+
+
+async def test_error_fires_when_the_judge_takes_over():
+    guard = Guard(
+        policies={"bad": "Is it bad?"},
+        classifier=FakeClassifier(error=RuntimeError("down")),
+        judge=FakeClassifier(),
+    )
+    processor = OutputGuardProcessor(guard)
+    failed = errors_of(processor)
+    assert spoken(await run(processor, reply("Hello."))) == ["Hello."]
+    assert failed[0].errors[0].escalated
+
+
+async def test_no_error_event_when_checks_work():
+    processor = OutputGuardProcessor(judged(FakeClassifier(judge=says_bad)))
+    failed = errors_of(processor)
+    await run(processor, reply("Bad."))
+    assert failed == []
+
+
+# --- connecting early -------------------------------------------------------------------
+
+
+async def test_classifier_and_judge_are_set_up_but_not_closed():
+    classifier, judge = FakeClassifier(), FakeClassifier()
+    guard = Guard(policies={"bad": "Is it bad?"}, classifier=classifier, judge=judge)
+    await run(OutputGuardProcessor(guard), [])
+    assert (classifier.setups, judge.setups) == (1, 1)
+    assert (classifier.cleanups, judge.cleanups) == (0, 0)  # the guard may be shared
+
+
+async def test_classifier_used_for_both_layers_is_set_up_once():
+    both = FakeClassifier()
+    guard = Guard(policies={"bad": "Is it bad?"}, classifier=both, judge=both)
+    await run(OutputGuardProcessor(guard), [])
+    assert both.setups == 1
+
+
+async def test_failed_setup_does_not_stop_the_call():
+    judge = FakeClassifier(setup_error=RuntimeError("unreachable"))
+    assert spoken(await run(OutputGuardProcessor(judged(judge)), reply("Hi."))) == ["Hi."]
+
+
+async def test_slow_setup_does_not_hold_up_the_call():
+    judge = FakeClassifier(setup_delay=30)
+    start = time.perf_counter()
+    guard = judged(judge, classifier_timeout=0.05)
+    assert spoken(await run(OutputGuardProcessor(guard), reply("Hi."))) == ["Hi."]
+    assert time.perf_counter() - start < 5
+    assert judge.setups == 0  # cancelled when the pipeline ended
+
+
+# --- metrics ----------------------------------------------------------------------------
+
+
+async def metrics_of(
+    processor: OutputGuardProcessor, frames: Sequence[Frame], *, enabled: bool = True
+) -> list[list[ProcessingMetricsData]]:
+    params = PipelineParams(enable_metrics=enabled)
+    down, _ = await run_test(processor, frames_to_send=frames, pipeline_params=params)
+    found = [
+        [d for d in f.data if isinstance(d, ProcessingMetricsData)]
+        for f in down
+        if isinstance(f, MetricsFrame)
+    ]
+    # Pipecat first reports zeros for every processor.
+    return [data for data in found if any(d.value for d in data)]
+
+
+async def test_check_duration_is_reported_as_metrics():
+    classifier, judge = FakeClassifier(default=0.5, delay=0.02), FakeClassifier(delay=0.03)
+    guard = Guard(policies={"bad": "Is it bad?"}, classifier=classifier, judge=judge)
+    processor = OutputGuardProcessor(guard)
+    first, second = await metrics_of(processor, reply("One. Two."))
+    assert [d.processor for d in first] == [processor.name, classifier.name, judge.name]
+    total, classified, judged_ = (d.value for d in first)
+    assert 0.04 < total < 1  # seconds
+    assert total >= classified + judged_
+    assert len(second) == 3
+
+
+async def test_layers_that_did_not_run_are_not_reported():
+    processor = OutputGuardProcessor(make_guard())
+    [data] = await metrics_of(processor, reply("One."))
+    assert [d.processor for d in data] == [processor.name]
+
+
+async def test_no_metrics_unless_the_pipeline_enables_them():
+    processor = OutputGuardProcessor(make_guard())
+    assert await metrics_of(processor, reply("One."), enabled=False) == []
+
+
+# --- check_tts_speak --------------------------------------------------------------------
+
+
+def scripted(frames: Sequence[Frame]) -> list[str]:
+    return [f.text for f in frames if isinstance(f, TTSSpeakFrame)]
+
+
+@pytest.mark.parametrize("strategy", ["sentence", "full_reply"])
+async def test_tts_speak_frames_are_checked_when_asked(strategy: Any):
+    private = TTSSpeakFrame("Mail a@b.com.", append_to_context=False)
+    fine = TTSSpeakFrame("Welcome!")
+    blank = TTSSpeakFrame(" ")
+    frames = [fine, private, TTSSpeakFrame("Try Acme Corp."), blank]
+    processor = OutputGuardProcessor(make_guard(), strategy=strategy, check_tts_speak=True)
+    down = await run(processor, frames)
+    assert scripted(down) == ["Welcome!", "Mail [email].", FALLBACK, " "]
+    speaks = [f for f in down if isinstance(f, TTSSpeakFrame)]
+    assert speaks[0] is fine
+    assert speaks[1].append_to_context is False
+    assert private.text == "Mail a@b.com."  # the app's own frame is not changed
+
+
+async def test_blocked_tts_speak_without_fallback_is_dropped():
+    guard = Guard([BannedTerms(["acme corp"], id="no-competitors")])
+    processor = OutputGuardProcessor(guard, check_tts_speak=True)
+    assert scripted(await run(processor, [TTSSpeakFrame("Try Acme Corp.")])) == []
+
+
+async def test_tts_speak_and_the_reply_do_not_affect_each_other():
+    judge = FakeClassifier(judge=says_bad, delay=0.02)
+    frames = [LLMFullResponseStartFrame(), LLMTextFrame("One. "), TTSSpeakFrame("Bad line.")]
+    frames += [
+        LLMTextFrame("Two. Bad. Three. "),
+        TTSSpeakFrame("Good line."),
+        LLMTextFrame("Four."),
+    ]
+    processor = OutputGuardProcessor(judged(judge), check_tts_speak=True)
+    down = await run(processor, [*frames, LLMFullResponseEndFrame()])
+    said = [f.text for f in down if isinstance(f, (AggregatedTextFrame, TTSSpeakFrame))]
+    assert said == ["One.", FALLBACK, "Two.", FALLBACK, "Good line."]
+    states = [state for state, _ in judge.calls]
+    assert "Bad line." in states  # judged alone, not as part of the reply
+    assert {"reply_so_far": "One.", "reply": "Two."} in states
+
+
+async def test_interruption_drops_tts_speak_unless_it_is_uninterruptible():
+    judge = FakeClassifier(judge=says_bad, delay=0.2)
+    keep, keep_bad = TTSSpeakFrame("Keep me."), TTSSpeakFrame("Bad but kept.")
+    keep.interruptible = keep_bad.interruptible = False
+    frames: list[Frame] = [TTSSpeakFrame("Drop me."), keep, keep_bad, SleepFrame(sleep=0.05)]
+    frames += [InterruptionFrame()]
+    processor = OutputGuardProcessor(judged(judge), check_tts_speak=True)
+    down = await run(processor, frames)
+    assert scripted(down) == ["Keep me.", FALLBACK]  # kept, but still checked
+    assert all(f.interruptible is False for f in down if isinstance(f, TTSSpeakFrame))
+
+
+async def test_tts_speak_sees_the_latest_conversation():
+    context = LLMContext([{"role": "user", "content": "first"}])
+    judge = FakeClassifier()
+    processor = OutputGuardProcessor(judged(judge), llm_context=context, check_tts_speak=True)
+
+    @processor.event_handler("on_check")
+    async def on_check(proc: OutputGuardProcessor, verdict: Verdict) -> None:  # pyright: ignore[reportUnusedFunction]
+        if verdict.original_text == "One.":
+            context.add_message({"role": "user", "content": "second"})
+
+    await run(processor, [TTSSpeakFrame("One."), SleepFrame(sleep=0.1), TTSSpeakFrame("Two.")])
+    assert [len(state["conversation"]) for state, _ in judge.calls] == [1, 2]

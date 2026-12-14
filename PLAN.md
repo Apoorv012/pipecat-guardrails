@@ -269,8 +269,9 @@ interrupts. FLAG releases unchanged and only fires the event.
   LLM, an interruption mid-check.
 
 ### Events and observability
-- `on_violation`, `on_check` (every decision, for sampling) and `on_error`, using Pipecat's
-  `event_handler` decorator.
+- `on_violation`, `on_check` (every decision, for sampling) and `on_check_error`, using
+  Pipecat's `event_handler` decorator. Not `on_error`: every Pipecat processor already has that
+  event, for pipeline errors.
 - Per-rail latency through Pipecat metrics (`MetricsFrame` / processing metrics) when metrics are enabled.
 - Structured log records (`rail_id`, action, latency, reply id, shadow) through `loguru` in the adapter
   and stdlib `logging` in the core.
@@ -410,6 +411,8 @@ Suggestions for later (found while finishing milestone 3):
 12. **Earlier sentences of the same reply:** done. `CheckContext.reply_so_far`, filled in by the
    `sentence` strategy. The questions then say to judge only the new sentence; without that,
    Jev blamed every harmless sentence after a bad one (seen in shadow mode).
-13. **From milestone 2:** a `check_tts_speak` option, an `on_error` event, latency metrics
-   through Pipecat `MetricsFrame`s, and calling `classifier.setup()` from the processor so
-   Jev opens its connection before the first sentence.
+13. **From milestone 2:** done. A `check_tts_speak` option, an `on_check_error` event, latency
+   metrics through Pipecat `MetricsFrame`s, and calling `classifier.setup()` from the processor
+   so Jev opens its connection before the first sentence. The processor never calls the
+   classifier's `cleanup()`: that closes Jev's client for good, and a guard can be shared
+   between calls.

@@ -38,10 +38,23 @@ pipeline = Pipeline([
 - On a block, the rest of the reply is dropped and the fallback is spoken instead. Blocked text
   never reaches the TTS, so it never enters the conversation history either.
 - User interruptions, function calls and lines your own code speaks (`TTSSpeakFrame`) are
-  handled and pass through in order.
+  handled and pass through in order. Those lines aren't checked unless you pass
+  `check_tts_speak=True`; do that if they can contain text you didn't write, such as a tool
+  result.
 - `OutputGuardProcessor(guard, strategy="full_reply")` checks the whole reply before speaking
   any of it: safer for rules that need the full reply, at the cost of latency.
-- Events: `@processor.event_handler("on_violation")` and `"on_check"`.
+- Events, each called with the processor and the verdict: `on_violation`, `on_check` (every
+  check), and `on_check_error` when a rule, the classifier or the judge fails or times out.
+  Failed checks block by default, so watch that one in production:
+
+  ```python
+  @processor.event_handler("on_check_error")
+  async def on_check_error(processor, verdict):
+      logger.warning(f"guard check failed: {verdict.errors}")
+  ```
+
+- With `PipelineParams(enable_metrics=True)`, each check's duration is reported next to your
+  STT, LLM and TTS metrics.
 
 > **Using RTVI (a Pipecat client SDK)?** By default Pipecat sends every LLM token to the client
 > app *before* the guard checks it. Pass
@@ -214,6 +227,10 @@ Each sentence goes through up to three layers, and stops at the first one that i
 - In the processor, sentences are checked concurrently and released in order, so usually only
   the first sentence of a reply waits for a full round trip. `max_parallel_checks=5` caps the
   calls in flight; after a block, sentences still waiting are never sent.
+- The processor sets up the classifier and judge when the pipeline starts, so Jev's connection
+  is already open for the first sentence. It doesn't close them when the pipeline ends, because
+  you may share one guard between calls. If you make a guard per call, call
+  `await guard.classifier.cleanup()` when the call is over.
 - `Policy(action="flag")` reports without blocking. Shadow mode works for policies too.
 
 ## Measure it on your own data
