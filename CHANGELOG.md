@@ -29,6 +29,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The test doubles accept the third argument of `BaseClassifier._ask` under either name
   (`images` up to Pipecat 1.15, `inputs` after), so the tests pass on 1.16 and on `main`.
   The library itself only uses the public `yes_no()` and needed no change.
+- The package's homepage is now its page in the Pipecat docs, also linked from the README.
 
 ## [0.3.1] - 2026-11-16
 

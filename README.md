@@ -3,6 +3,8 @@
 Output guardrails for [Pipecat](https://github.com/pipecat-ai/pipecat) voice agents. It checks what
 your bot is about to say, and stops it before it is spoken.
 
+**Documentation:** [Pipecat Guardrails in the Pipecat docs](https://docs.pipecat.ai/api-reference/server/extensions/pipecat-guardrails)
+
 > **Status: early development.** Built: the rule layer (banned terms, regex, personal data,
 > India pack), policies answered by a classifier and an LLM judge, `guard.check()`, the Pipecat
 > processor, and the `eval` command. Next: hardening and docs for a beta. See

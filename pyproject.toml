@@ -36,7 +36,8 @@ jev = ["pipecat-ai[jev]>=1.12,<2"]  # TypeSafe Jev classifier client
 pipecat-guardrails = "pipecat_guardrails.eval.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/Apoorv012/pipecat-guardrails"
+Homepage = "https://docs.pipecat.ai/api-reference/server/extensions/pipecat-guardrails"
+Documentation = "https://docs.pipecat.ai/api-reference/server/extensions/pipecat-guardrails"
 Repository = "https://github.com/Apoorv012/pipecat-guardrails"
 Issues = "https://github.com/Apoorv012/pipecat-guardrails/issues"
 Changelog = "https://github.com/Apoorv012/pipecat-guardrails/blob/main/CHANGELOG.md"
