@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 from loguru import logger
@@ -25,6 +25,7 @@ from pipecat.frames.frames import (
     TextFrame,
     TTSTextFrame,
 )
+from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 
 from pipecat_guardrails.guard import Guard
@@ -63,6 +64,7 @@ class _Pending:
 
     reply: int
     text: str = ""
+    context: CheckContext | None = None
     source: TextFrame | None = None
     frame: Frame | None = None
     skip_tts: bool | None = None
@@ -97,6 +99,12 @@ class OutputGuardProcessor(FrameProcessor):
     the next waiting sentence starts). Sentences are always released in order. Usually only
     the first sentence of a reply waits for a full classifier or judge round trip.
 
+    Pass ``llm_context`` (the same ``LLMContext`` your context aggregators use) so the
+    classifier and judge see the conversation. Without it, "Yes, go ahead and do that."
+    is checked without the question it answers. With the ``"sentence"`` strategy they
+    also see the earlier sentences of the same reply. The guard's redacting rules apply to
+    both, so personal data is not sent.
+
     Blocked text never reaches the TTS, and Pipecat builds the assistant's history from
     what the TTS speaks, so blocked text never enters the conversation history.
 
@@ -130,6 +138,7 @@ class OutputGuardProcessor(FrameProcessor):
         *,
         strategy: Strategy = "sentence",
         context: CheckContext | None = None,
+        llm_context: LLMContext | None = None,
         abbreviations: Iterable[str] = DEFAULT_ABBREVIATIONS,
         max_parallel_checks: int = 5,
         **kwargs: Any,
@@ -140,6 +149,10 @@ class OutputGuardProcessor(FrameProcessor):
             guard: The guard that checks each sentence (or the whole reply).
             strategy: ``"sentence"`` (default) or ``"full_reply"``. See the class docs.
             context: Extra information passed to every check.
+            llm_context: The conversation, read again for every reply. Its user and
+                assistant messages become ``CheckContext.history`` (system prompts and
+                tool messages are left out); ``Guard(history_turns=...)`` sets how many
+                are used. Cannot be combined with a ``context`` that has its own history.
             abbreviations: Words after which a dot does not end a sentence. See
                 :class:`~pipecat_guardrails.text.SentenceChunker`.
             max_parallel_checks: With the ``"sentence"`` strategy, how many sentences may
@@ -154,7 +167,12 @@ class OutputGuardProcessor(FrameProcessor):
             raise ValueError(f"strategy must be 'sentence' or 'full_reply', not {strategy!r}")
         self._guard = guard
         self._strategy: Strategy = strategy
-        self._context = context
+        if llm_context is not None and context is not None and context.history:
+            raise ValueError("pass the history in llm_context or in context, not both")
+        self._context = context or CheckContext()
+        self._llm_context = llm_context
+        self._reply_context: CheckContext | None = None  # _context plus this reply's history
+        self._reply_so_far: list[str] = []  # sentences of this reply already sent for checking
         if max_parallel_checks < 1:
             raise ValueError("max_parallel_checks must be at least 1")
         self._abbreviations = frozenset(abbreviations)
@@ -251,13 +269,14 @@ class OutputGuardProcessor(FrameProcessor):
         if self._strategy == "sentence":
             self._flush_chunker()
             if text := frame.text.strip():
-                self._enqueue_check(_Pending(self._reply, text, frame, unspoken=True))
+                context = self._check_context()
+                self._enqueue_check(_Pending(self._reply, text, context, frame, unspoken=True))
             else:
                 self._enqueue(_Pending(self._reply, frame=frame))
             return
         out = frame
         if frame.text.strip():
-            verdict = await self._run_check(frame.text.strip())
+            verdict = await self._run_check(frame.text.strip(), self._check_context())
             await self._report(verdict)
             out = _unspoken_output(frame, verdict)
         if out is not None:
@@ -293,7 +312,11 @@ class OutputGuardProcessor(FrameProcessor):
         sentence = text.strip()
         if not sentence or self._is_blocked():
             return
-        self._enqueue_check(_Pending(self._reply, sentence, source, skip_tts=self._skip_tts))
+        context = replace(self._check_context(), reply_so_far=" ".join(self._reply_so_far))
+        self._reply_so_far.append(sentence)
+        self._enqueue_check(
+            _Pending(self._reply, sentence, context, source, skip_tts=self._skip_tts)
+        )
 
     def _enqueue_check(self, item: _Pending) -> None:
         task = self.create_task(self._limited_check(item), "guard-check")
@@ -307,7 +330,7 @@ class OutputGuardProcessor(FrameProcessor):
         # Waiters get slots in the order they asked, so earlier sentences go first.
         await self._check_slots.acquire()
         item.holds_slot = True
-        return await self._run_check(item.text)
+        return await self._run_check(item.text, item.context)
 
     def _free_slot(self, item: _Pending) -> None:
         if item.holds_slot:
@@ -403,9 +426,22 @@ class OutputGuardProcessor(FrameProcessor):
 
     # --- checking ------------------------------------------------------------------------
 
-    async def _run_check(self, text: str) -> Verdict:
+    def _check_context(self) -> CheckContext:
+        """The context for checks on the current reply, with the conversation before it.
+
+        The conversation is read once per reply, at its first check. Pipecat adds the reply
+        itself to the ``LLMContext`` while it is spoken, so reading later could include it.
+        """
+        if self._reply_context is None:
+            self._reply_context = self._context
+            if self._llm_context is not None:
+                history = _spoken_messages(self._llm_context)
+                self._reply_context = replace(self._context, history=history)
+        return self._reply_context
+
+    async def _run_check(self, text: str, context: CheckContext | None) -> Verdict:
         try:
-            return await self._guard.check(text, self._context)
+            return await self._guard.check(text, context)
         except Exception as e:
             # Guard.check handles failing rules and classifiers itself, so this is a bug
             # or a broken fallback function. Fail open or closed like the guard would.
@@ -425,7 +461,7 @@ class OutputGuardProcessor(FrameProcessor):
         ).strip()
         verdict = None
         if text:
-            verdict = await self._run_check(text)
+            verdict = await self._run_check(text, self._check_context())
             await self._report(verdict)
 
         if verdict is None or (not verdict.blocked and verdict.text == text):
@@ -478,6 +514,22 @@ class OutputGuardProcessor(FrameProcessor):
         self._held.clear()
         self._in_reply = False
         self._skip_tts = None
+        self._reply_context = None
+        self._reply_so_far = []
+
+
+def _spoken_messages(llm_context: LLMContext) -> tuple[Mapping[str, Any], ...]:
+    """The user and assistant messages of a conversation, oldest first.
+
+    System prompts and tool messages are left out, and so are messages in one LLM
+    service's own format, which are not dicts.
+    """
+    messages = cast(list[Any], llm_context.get_messages())
+    return tuple(
+        cast(Mapping[str, Any], m)
+        for m in messages
+        if isinstance(m, dict) and m.get("role") in ("user", "assistant")
+    )
 
 
 def _unspoken_output(frame: TextFrame, verdict: Verdict) -> TextFrame | None:

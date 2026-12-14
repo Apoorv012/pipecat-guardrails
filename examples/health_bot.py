@@ -32,8 +32,8 @@ Run, then open http://localhost:7860 and click Connect:
     uv run python examples/health_bot.py --naughty --strategy full_reply
     uv run python examples/health_bot.py                          # a well-behaved LLM
 
-Known limit: inside a pipeline, the classifier and judge see each sentence on its own,
-without the earlier turns of the conversation.
+The guard gets the bot's LLMContext, so the classifier and judge see the conversation: they
+can tell that "Yes, that's fine" is medical advice when the question was "Can I stop my tablets?".
 """
 
 from __future__ import annotations
@@ -234,7 +234,7 @@ async def run_bot(transport: Any, args: argparse.Namespace, handle_sigint: bool)
 
     # --- the guardrail ---------------------------------------------------------------
     guard = make_guard(rules_only=args.rules_only, shadow=args.shadow)
-    output_guard = OutputGuardProcessor(guard, strategy=args.strategy)
+    output_guard = OutputGuardProcessor(guard, strategy=args.strategy, llm_context=context)
     log_decisions(output_guard)
     # ----------------------------------------------------------------------------------
 

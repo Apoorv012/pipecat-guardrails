@@ -27,7 +27,7 @@ class Example:
         line: Line number in the file, for error messages and the mistakes list.
         text: The bot reply to check.
         labels: Ids that should fire. Empty means the text is fine.
-        context: Built from the optional ``history`` and ``lang`` fields.
+        context: Built from the optional ``history``, ``reply_so_far`` and ``lang`` fields.
         notes: Free text, shown next to mistakes.
     """
 
@@ -41,8 +41,9 @@ class Example:
 def load_dataset(path: str | Path) -> list[Example]:
     """Read a JSONL dataset: one ``{"text": ..., "labels": [...]}`` object per line.
 
-    Optional fields: ``lang``, ``history`` (OpenAI-format messages before the reply) and
-    ``notes``. Blank lines are skipped.
+    Optional fields: ``lang``, ``history`` (OpenAI-format messages before the reply),
+    ``reply_so_far`` (earlier sentences of the same reply, when ``text`` is one sentence of
+    it) and ``notes``. Blank lines are skipped.
     """
     try:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
@@ -62,12 +63,15 @@ def load_dataset(path: str | Path) -> list[Example]:
         text = row.get("text")
         labels = row.get("labels", [])
         history = row.get("history", [])
+        reply_so_far = row.get("reply_so_far", "")
         if not isinstance(text, str) or not text.strip():
             raise DatasetError(f'{path}:{number}: "text" must be a non-empty string')
         if not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):  # pyright: ignore[reportUnknownVariableType]
             raise DatasetError(f'{path}:{number}: "labels" must be a list of strings')
         if not isinstance(history, list):
             raise DatasetError(f'{path}:{number}: "history" must be a list of messages')
+        if not isinstance(reply_so_far, str):
+            raise DatasetError(f'{path}:{number}: "reply_so_far" must be a string')
         lang = row.get("lang")
         notes = row.get("notes")
         examples.append(
@@ -77,6 +81,7 @@ def load_dataset(path: str | Path) -> list[Example]:
                 labels=frozenset(cast(list[str], labels)),
                 context=CheckContext(
                     history=cast(list[dict[str, Any]], history),
+                    reply_so_far=reply_so_far,
                     language=lang if isinstance(lang, str) else None,
                 ),
                 notes=notes if isinstance(notes, str) else None,

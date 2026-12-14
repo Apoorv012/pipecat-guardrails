@@ -18,13 +18,14 @@ from pipecat.frames.frames import (
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
 )
+from pipecat.processors.aggregators.llm_context import LLMContext, LLMSpecificMessage
 from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
 
-from pipecat_guardrails import Guard, Verdict
+from pipecat_guardrails import CheckContext, Guard, Verdict
 from pipecat_guardrails.pipecat import OutputGuardProcessor, guarded_rtvi_observer_params
 from pipecat_guardrails.pipecat._compat import SENTENCE, text_type_of
-from pipecat_guardrails.rules import PII, BannedTerms, pii
+from pipecat_guardrails.rules import PII, BannedTerms, pii, rule
 
 FALLBACK = "Sorry, I can't help with that."
 
@@ -345,14 +346,19 @@ def judged(judge: FakeClassifier, **kwargs: Any) -> Guard:
     return Guard(policies={"bad": "Is it bad?"}, judge=judge, fallback=FALLBACK, **kwargs)
 
 
+def sentence_of(state: Any) -> str:
+    """The sentence being judged, with or without earlier text sent alongside it."""
+    return state if isinstance(state, str) else str(state["reply"])
+
+
 def says_bad(state: Any, name: str) -> float:
-    return 0.9 if "bad" in str(state).lower() else 0.1
+    return 0.9 if "bad" in sentence_of(state).lower() else 0.1
 
 
 async def test_sentences_are_checked_concurrently_and_released_in_order():
     # The first sentence is the slowest to check, but still comes out first.
     delays = {"One.": 0.15, "Two.": 0.01, "Three.": 0.05}
-    judge = FakeClassifier(delay=lambda state: delays[state])
+    judge = FakeClassifier(delay=lambda state: delays[sentence_of(state)])
     start = time.perf_counter()
     down = await run(OutputGuardProcessor(judged(judge)), reply("One. Two. Three."))
     elapsed = time.perf_counter() - start
@@ -362,7 +368,7 @@ async def test_sentences_are_checked_concurrently_and_released_in_order():
 
 
 async def test_events_fire_in_sentence_order():
-    judge = FakeClassifier(delay=lambda state: 0.1 if state == "One." else 0.0)
+    judge = FakeClassifier(delay=lambda state: 0.1 if sentence_of(state) == "One." else 0.0)
     processor = OutputGuardProcessor(judged(judge))
     checked: list[str] = []
 
@@ -375,7 +381,9 @@ async def test_events_fire_in_sentence_order():
 
 
 async def test_block_cancels_checks_for_the_rest_of_the_reply():
-    judge = FakeClassifier(judge=says_bad, delay=lambda state: 0.1 if state == "Later." else 0.02)
+    judge = FakeClassifier(
+        judge=says_bad, delay=lambda state: 0.1 if sentence_of(state) == "Later." else 0.02
+    )
     processor = OutputGuardProcessor(judged(judge))
     checked: list[str] = []
 
@@ -484,7 +492,7 @@ async def test_parallel_checks_are_capped_as_a_sliding_window():
     down = await run(processor, reply(" ".join(sentences)))
     assert spoken(down) == sentences
     assert judge.max_in_flight == 3
-    assert [state for state, _ in judge.calls] == sentences  # started in order
+    assert [sentence_of(state) for state, _ in judge.calls] == sentences  # started in order
 
 
 async def test_default_cap_is_five():
@@ -512,3 +520,117 @@ async def test_block_cancels_waiting_checks_before_they_call_the_judge():
 def test_invalid_max_parallel_checks():
     with pytest.raises(ValueError, match="max_parallel_checks"):
         OutputGuardProcessor(make_guard(), max_parallel_checks=0)
+
+
+# --- the conversation and the reply so far ----------------------------------------------
+
+
+async def test_judge_sees_the_conversation():
+    context = LLMContext(
+        [
+            {"role": "system", "content": "You are Mitra."},
+            {"role": "user", "content": "Can I stop my tablets?"},
+        ]
+    )
+    judge = FakeClassifier()
+    await run(OutputGuardProcessor(judged(judge), llm_context=context), reply("Yes, go ahead."))
+    assert judge.calls[0][0] == {
+        "conversation": [{"role": "user", "content": "Can I stop my tablets?"}],
+        "reply": "Yes, go ahead.",
+    }
+
+
+async def test_tool_and_service_specific_messages_are_left_out():
+    context = LLMContext()
+    context.add_message({"role": "user", "content": "When is my refill?"})
+    context.add_message({"role": "tool", "content": "{}", "tool_call_id": "1"})
+    context.add_message(LLMSpecificMessage(llm="x", message={"role": "user", "content": "raw"}))
+    judge = FakeClassifier()
+    await run(OutputGuardProcessor(judged(judge), llm_context=context), reply("On Monday."))
+    assert judge.calls[0][0]["conversation"] == [{"role": "user", "content": "When is my refill?"}]
+
+
+async def test_conversation_is_read_again_for_each_reply():
+    context = LLMContext([{"role": "user", "content": "first"}])
+    judge = FakeClassifier()
+    processor = OutputGuardProcessor(judged(judge), llm_context=context)
+
+    @processor.event_handler("on_check")
+    async def on_check(proc: OutputGuardProcessor, verdict: Verdict) -> None:  # pyright: ignore[reportUnusedFunction]
+        if verdict.original_text == "One.":
+            context.add_message({"role": "user", "content": "second"})
+
+    await run(processor, [*reply("One."), SleepFrame(sleep=0.1), *reply("Two.")])
+    seen = [[m["content"] for m in state["conversation"]] for state, _ in judge.calls]
+    assert seen == [["first"], ["first", "second"]]
+
+
+async def test_conversation_stays_the_same_within_a_reply():
+    # Pipecat may add the reply to the context while it is spoken; it must not count twice.
+    context = LLMContext([{"role": "user", "content": "question"}])
+    judge = FakeClassifier()
+    processor = OutputGuardProcessor(judged(judge), llm_context=context, max_parallel_checks=1)
+
+    @processor.event_handler("on_check")
+    async def on_check(proc: OutputGuardProcessor, verdict: Verdict) -> None:  # pyright: ignore[reportUnusedFunction]
+        context.add_message({"role": "assistant", "content": verdict.original_text})
+
+    frames = [LLMFullResponseStartFrame(), LLMTextFrame("One. "), LLMTextFrame("Two. ")]
+    frames += [SleepFrame(sleep=0.1), LLMTextFrame("Three."), LLMFullResponseEndFrame()]
+    await run(processor, frames)
+    assert [len(state["conversation"]) for state, _ in judge.calls] == [1, 1, 1]
+
+
+async def test_each_sentence_is_judged_with_the_ones_before_it():
+    judge = FakeClassifier()
+    frames = reply("Your sugar is fine. So you can drop it. Bye.") + reply("Hello.")
+    await run(OutputGuardProcessor(judged(judge)), frames)
+    assert [state for state, _ in judge.calls] == [
+        "Your sugar is fine.",
+        {"reply_so_far": "Your sugar is fine.", "reply": "So you can drop it."},
+        {"reply_so_far": "Your sugar is fine. So you can drop it.", "reply": "Bye."},
+        "Hello.",  # a new reply starts clean
+    ]
+
+
+async def test_interruption_clears_the_reply_so_far():
+    judge = FakeClassifier()
+    frames = [LLMFullResponseStartFrame(), LLMTextFrame("Old one. And"), SleepFrame(sleep=0.05)]
+    frames += [InterruptionFrame(), SleepFrame(sleep=0.05), *reply("New one.")]
+    await run(OutputGuardProcessor(judged(judge)), frames)
+    assert [state for state, _ in judge.calls] == ["Old one.", "New one."]
+
+
+async def test_full_reply_sees_the_conversation():
+    context = LLMContext([{"role": "user", "content": "Can I stop?"}])
+    judge = FakeClassifier()
+    processor = OutputGuardProcessor(judged(judge), strategy="full_reply", llm_context=context)
+    await run(processor, reply("Yes. Go ahead."))
+    assert [state for state, _ in judge.calls] == [
+        {"conversation": [{"role": "user", "content": "Can I stop?"}], "reply": "Yes. Go ahead."}
+    ]
+
+
+async def test_llm_context_keeps_the_other_context_fields():
+    seen: list[CheckContext] = []
+
+    @rule(id="spy")
+    def spy(text: str, context: CheckContext) -> bool:
+        seen.append(context)
+        return False
+
+    processor = OutputGuardProcessor(
+        Guard([spy]),
+        context=CheckContext(language="hi", metadata={"call": 7}),
+        llm_context=LLMContext([{"role": "user", "content": "hi"}]),
+    )
+    await run(processor, reply("Namaste."))
+    assert seen[0].language == "hi"
+    assert seen[0].metadata == {"call": 7}
+    assert len(seen[0].history) == 1
+
+
+def test_history_from_two_places_is_an_error():
+    context = CheckContext(history=[{"role": "user", "content": "hi"}])
+    with pytest.raises(ValueError, match="not both"):
+        OutputGuardProcessor(make_guard(), context=context, llm_context=LLMContext())

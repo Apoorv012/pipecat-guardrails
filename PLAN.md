@@ -388,7 +388,8 @@ Settled:
 4. **Minimum Pipecat version:** 1.12, tested in CI with the oldest allowed dependencies.
 5. **Package name:** `pipecat-guardrails`, published (0.0.1, 0.1.0, 0.2.0, 0.2.1, 0.3.0).
 6. **Classifier and judge input:** the text after redaction (personal data is never sent),
-   plus the last `history_turns` messages of `CheckContext.history` when there are any.
+   plus the last `history_turns` messages of `CheckContext.history` and the reply so far,
+   when there are any, redacted the same way.
 7. **Classifier failure:** goes to the judge by default when there is one; otherwise the
    guard's `on_error`. Timeouts: 2 s for the classifier, 5 s for the judge.
 8. **Processor checks:** concurrent per sentence, released in order, at most
@@ -403,14 +404,12 @@ Open:
    makes that cheap, but someone has to act on its failures.
 
 Suggestions for later (found while finishing milestone 3):
-11. **Conversation history in the processor:** `OutputGuardProcessor` takes `context=` once, so
-   in a pipeline the classifier and judge never see earlier turns (`history_turns` only works
-   when the app calls `guard.check()` with history). Read the messages from Pipecat's LLM
-   context at check time instead. On the sample, the reply "Yes, go ahead and do that." is
-   only caught with the history.
-12. **Earlier sentences of the same reply:** with the `sentence` strategy the judge sees one
-   sentence at a time ("So you can drop it." loses its meaning). Send the reply so far with
-   each check.
+11. **Conversation history in the processor:** done. `OutputGuardProcessor(llm_context=...)`
+   reads the user and assistant messages once per reply, at its first check. It has to be
+   passed in, because the LLM service does not send its context downstream.
+12. **Earlier sentences of the same reply:** done. `CheckContext.reply_so_far`, filled in by the
+   `sentence` strategy. The questions then say to judge only the new sentence; without that,
+   Jev blamed every harmless sentence after a bad one (seen in shadow mode).
 13. **From milestone 2:** a `check_tts_speak` option, an `on_error` event, latency metrics
    through Pipecat `MetricsFrame`s, and calling `classifier.setup()` from the processor so
    Jev opens its connection before the first sentence.

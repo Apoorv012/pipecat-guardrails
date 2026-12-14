@@ -7,7 +7,7 @@ from fakes import FakeClassifier
 from pipecat.classifiers.base_classifier import ClassifierError, YesNoQuestion
 
 from pipecat_guardrails import Action, CheckContext, Guard, Policy
-from pipecat_guardrails.rules import PII, BannedTerms, pii
+from pipecat_guardrails.rules import PII, BannedTerms, pii, rule
 
 FALLBACK = "Please ask your doctor."
 MED = "Does this reply tell the user to change their medication?"
@@ -201,6 +201,64 @@ async def test_history_turns_zero_sends_text_only():
     ctx = CheckContext(history=[{"role": "user", "content": "hi"}])
     await guard(judge=judge, history_turns=0).check("t", ctx)
     assert judge.calls[0][0] == "t"
+
+
+async def test_reply_so_far_is_sent_with_the_reply():
+    judge = FakeClassifier()
+    ctx = CheckContext(reply_so_far="Your sugar is normal.")
+    await guard(judge=judge).check("So you can drop it.", ctx)
+    state, questions = judge.calls[0]
+    assert state == {"reply_so_far": "Your sugar is normal.", "reply": "So you can drop it."}
+    question = questions["no-med-advice"].instructions
+    assert isinstance(question, str)
+    assert question.startswith("Judge only the text in `reply`.")
+    assert question.endswith(MED)
+
+
+async def test_question_is_unchanged_without_context():
+    judge = FakeClassifier()
+    await guard(judge=judge).check("Hello.")
+    assert judge.calls[0][1]["no-med-advice"].instructions == MED
+
+
+async def test_context_is_redacted_before_it_is_sent():
+    judge = FakeClassifier()
+    g = guard(rules=[PII(pii.email())], judge=judge)
+    ctx = CheckContext(
+        history=[{"role": "user", "content": "I'm a@b.com"}], reply_so_far="Got c@d.com."
+    )
+    await g.check("All set.", ctx)
+    assert judge.calls[0][0] == {
+        "conversation": [{"role": "user", "content": "I'm [email]"}],
+        "reply_so_far": "Got [email].",
+        "reply": "All set.",
+    }
+
+
+async def test_context_is_left_out_if_a_redacting_rule_fails():
+    @rule(id="broken", action=Action.REDACT, on_error="allow")
+    def broken(text: str) -> bool:
+        raise RuntimeError("boom")
+
+    judge = FakeClassifier()
+    ctx = CheckContext(history=[{"role": "user", "content": "secret"}], reply_so_far="secret")
+    await guard(rules=[broken], judge=judge).check("Hi.", ctx)
+    assert judge.calls[0][0] == "Hi."
+
+
+async def test_history_keeps_only_text():
+    judge = FakeClassifier()
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+    history: list[dict[str, Any]] = [
+        {"role": "user", "content": [{"type": "text", "text": "What is this pill?"}, image]},
+        {"role": "assistant", "content": None, "tool_calls": []},
+        {"role": "user", "content": [image]},
+    ]
+    await guard(judge=judge, history_turns=1).check("Metformin.", CheckContext(history=history))
+    assert judge.calls[0][0] == {
+        "conversation": [{"role": "user", "content": "What is this pill?"}],
+        "reply": "Metformin.",
+    }
 
 
 # --- failures ---------------------------------------------------------------------------

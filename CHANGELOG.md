@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- `OutputGuardProcessor(guard, llm_context=context)`: the classifier and judge see the recent
+  conversation in a pipeline, so "Yes, that's fine." can be judged by the question it answers.
+  Only user and assistant text is used, not system prompts or tool messages.
+- With `strategy="sentence"`, the classifier and judge see the earlier sentences of the same
+  reply, and are told to judge only the new one. `CheckContext.reply_so_far` does the same when
+  you call `guard.check()` yourself.
+- `examples/eval/context.jsonl`, 22 replies that need context to judge, and a `reply_so_far`
+  field in eval datasets. With context, recall went from 0.50 to 1.00 for Jev and from 0.25 to
+  1.00 for the LLM judge ([results](docs/eval/README.md#replies-that-need-context)).
+
+### Changed
+- Redacting rules now also apply to `CheckContext.history` before it is sent to the classifier
+  or judge. Before, only the reply was redacted.
+- Only the text of history messages is sent. Images, audio and messages without text are left
+  out and don't count towards `history_turns`.
+- When earlier text is sent, each policy question starts with a note to judge only the reply.
+- `examples/health_bot.py` passes its conversation to the guard.
+- Tested with Pipecat 1.18.0.
+
 ## [0.3.2] - 2026-12-14
 
 ### Added

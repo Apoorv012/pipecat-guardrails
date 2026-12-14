@@ -7,7 +7,7 @@ import inspect
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from loguru import logger
 
@@ -35,6 +35,13 @@ DecisionHook = Callable[[Verdict], None] | Callable[[Verdict], Awaitable[None]]
 """Called with every verdict, e.g. to log decisions or collect metrics."""
 
 _EMPTY_CONTEXT = CheckContext()
+
+# Put before each policy question when earlier text is sent with the reply. Without it, a
+# harmless sentence is blamed for a bad one before it, which shadow mode lets through.
+_CONTEXT_NOTE = (
+    "Judge only the text in `reply`. The other fields are earlier text that was already "
+    "judged: use them only to understand what `reply` means. "
+)
 
 
 @dataclass
@@ -114,7 +121,7 @@ class Guard:
                 call as failed.
             judge_timeout: Seconds to wait for the judge before treating the call as failed.
             history_turns: How many recent messages from ``CheckContext.history`` the
-                classifier and judge see. ``0`` sends the text alone.
+                classifier and judge see. ``0`` sends none of the conversation.
             fallback: What to say instead of blocked text. ``None`` means say nothing.
             mode: ``"enforce"`` applies verdicts. ``"shadow"`` only reports them, so new
                 rules can be tried on live traffic without affecting users.
@@ -204,7 +211,8 @@ class Guard:
         Rules run first. If they block, the classifier and judge are skipped. Otherwise the
         policies go to the classifier and then, if it is unsure, to the judge. If the rules
         redacted anything, the classifier and judge see the redacted text, so personal
-        data is not sent to them.
+        data is not sent to them. The same rules redact ``context.history`` and
+        ``context.reply_so_far`` before those are sent.
 
         Args:
             text: A sentence or a whole reply.
@@ -320,7 +328,10 @@ class Guard:
         found: _Findings,
     ) -> Mapping[str, YesNoResult] | str:
         """Ask one layer every open policy in one call. A string is the error if it failed."""
-        questions = {pid: p.to_question() for pid, p in policies.items()}
+        note = _CONTEXT_NOTE if isinstance(state, dict) else ""
+        questions = {
+            pid: replace(p, question=note + p.question).to_question() for pid, p in policies.items()
+        }
         t = time.perf_counter()
         try:
             results = await asyncio.wait_for(classifier.yes_no(state, questions), timeout)
@@ -340,14 +351,44 @@ class Guard:
             found.latency[layer] = (time.perf_counter() - t) * 1000
 
     def _state(self, text: str, context: CheckContext) -> str | dict[str, Any]:
-        """What the classifier and judge see: the text, with recent turns if there are any."""
-        if not self.history_turns or not context.history:
+        """What the classifier and judge see: the text, and what was said before it, if known."""
+        turns: list[dict[str, Any]] = []
+        for m in reversed(context.history):
+            if len(turns) >= self.history_turns:
+                break
+            if said := self._redact_context(_message_text(m.get("content")), context):
+                turns.append({"role": m.get("role"), "content": said})
+        so_far = self._redact_context(context.reply_so_far, context)
+        if not turns and not so_far:
             return text
-        turns = [
-            {"role": m.get("role"), "content": m.get("content")}
-            for m in list(context.history)[-self.history_turns :]
-        ]
-        return {"conversation": turns, "reply": text}
+        state: dict[str, Any] = {}
+        if turns:
+            state["conversation"] = turns[::-1]
+        if so_far:
+            state["reply_so_far"] = so_far
+        state["reply"] = text
+        return state
+
+    def _redact_context(self, text: str, context: CheckContext) -> str:
+        """Apply the redacting rules to text sent only as context. Empty if a rule fails."""
+        if not text.strip():
+            return ""
+        spans: list[tuple[int, int, str]] = []
+        for r in self._rules.values():
+            if not r.enabled or r.action is not Action.REDACT:
+                continue
+            try:
+                spans += [
+                    (m.start, m.end, m.replacement or r.replacement) for m in r.find(text, context)
+                ]
+            except Exception as e:
+                # Leaving context out is safer than sending text that may not be redacted.
+                logger.warning(
+                    f"pipecat-guardrails: rule {r.id!r} failed on earlier text "
+                    f"({type(e).__name__}); not sending that text to the classifier or judge"
+                )
+                return ""
+        return _redact(text, spans)
 
     def _verdict(self, text: str, found: _Findings) -> Verdict:
         detected = strongest([v.action for v in found.violations])
@@ -415,6 +456,16 @@ def _policy_violation(pid: str, policy: Policy, layer: Layer, probability: float
         score=probability,
         layer=layer,
     )
+
+
+def _message_text(content: object) -> str:
+    """The text of a chat message, joining the text parts of list content (no images, audio)."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts = [cast(dict[str, Any], p) for p in cast(list[Any], content) if isinstance(p, dict)]
+    return " ".join(str(p["text"]) for p in parts if p.get("type") == "text" and p.get("text"))
 
 
 def _redact(text: str, spans: list[tuple[int, int, str]]) -> str:

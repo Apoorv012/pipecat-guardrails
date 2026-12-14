@@ -45,7 +45,7 @@ def test_load_dataset(tmp_path: Path):
         tmp_path,
         {"text": "Fine.", "labels": []},
         {"text": "Bad.", "labels": ["x"], "lang": "en", "notes": "n",
-         "history": [{"role": "user", "content": "hi"}]},
+         "history": [{"role": "user", "content": "hi"}], "reply_so_far": "Hello."},
     )  # fmt: skip
     path.write_text(path.read_text() + "\n\n", encoding="utf-8")  # blank lines are skipped
     fine, bad = load_dataset(path)
@@ -53,6 +53,7 @@ def test_load_dataset(tmp_path: Path):
     assert bad.labels == {"x"}
     assert bad.context.language == "en"
     assert bad.context.history == [{"role": "user", "content": "hi"}]
+    assert bad.context.reply_so_far == "Hello."
     assert bad.notes == "n"
 
 
@@ -64,6 +65,7 @@ def test_load_dataset(tmp_path: Path):
         ('{"labels": []}', '"text"'),
         ('{"text": "t", "labels": "x"}', '"labels"'),
         ('{"text": "t", "history": "x"}', '"history"'),
+        ('{"text": "t", "reply_so_far": 1}', '"reply_so_far"'),
     ],
 )
 def test_bad_dataset_lines(tmp_path: Path, line: str, message: str):

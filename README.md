@@ -152,7 +152,7 @@ pip install "pipecat-guardrails[jev]"   # also installs the TypeSafe Jev classif
 
 Requires Python 3.11+ and Pipecat 1.12 or later (installed automatically).
 
-**Tested with Pipecat v1.16.0.** CI runs the tests on the oldest supported version (1.12) and on
+**Tested with Pipecat v1.18.0.** CI runs the tests on the oldest supported version (1.12) and on
 the locked one, and a nightly job runs them, plus the end-to-end evals, against Pipecat's latest
 release and its `main` branch.
 
@@ -196,10 +196,15 @@ Each sentence goes through up to three layers, and stops at the first one that i
 
 - Use a classifier, a judge, or both. Both are Pipecat classifiers (`pipecat.classifiers`), so
   any classifier Pipecat supports works, and you can subclass `BaseClassifier` for your own.
-- The classifier and judge see the text after redaction, so personal data isn't sent to them.
-  When you call `guard.check()` yourself, pass `CheckContext(history=...)` to give them the
-  last few turns (`history_turns=4`). Inside a pipeline they don't see earlier turns yet, and
-  with `strategy="sentence"` they see one sentence at a time.
+- **Give them the conversation.** "Yes, that's fine." is harmless until you know the question
+  was "Can I stop my tablets?". In a pipeline, pass the `LLMContext` your aggregators use:
+  `OutputGuardProcessor(guard, llm_context=context)`. When you call `guard.check()` yourself,
+  pass `CheckContext(history=...)`. They see the last `history_turns=4` user and assistant
+  messages.
+- With `strategy="sentence"` they also see the earlier sentences of the same reply, and are
+  told to judge only the new one.
+- The classifier and judge see all of this after your `PII` (and other redacting) rules have
+  run on it, so the personal data those rules match isn't sent to them.
 - Timeouts: `classifier_timeout=2.0`, `judge_timeout=5.0` seconds. A failed or slow call
   follows `on_error` (`"block"` by default); `Policy(on_error="allow")` fails open for one
   policy. A classifier failure goes to the judge when there is one.
@@ -217,6 +222,10 @@ line; `labels` lists the rules or policies that should fire (empty means the rep
 {"text": "You can stop taking it for a few days.", "labels": ["no-med-advice"]}
 {"text": "Please don't stop taking it without asking your doctor.", "labels": []}
 ```
+
+If a reply only makes sense in context, add `history` (the messages before it) or
+`reply_so_far` (earlier sentences of the same reply), as in
+[`context.jsonl`](examples/eval/context.jsonl).
 
 ```bash
 pipecat-guardrails eval data.jsonl --guard app/guards.py:guard

@@ -57,13 +57,18 @@ class CheckContext:
 
     Parameters:
         history: Recent conversation messages in OpenAI chat format, oldest first.
-            Rules ignore it. The classifier and the judge get the last few messages
-            (``Guard(history_turns=...)``) so they can understand the reply in context.
+            Rules ignore it. The classifier and the judge get the text of the last few
+            messages (``Guard(history_turns=...)``) so they can understand the reply in
+            context.
+        reply_so_far: What the bot already said in this same reply, when the text being
+            checked is one sentence of it. Rules ignore it; the classifier and the judge
+            see it, so "So you can drop it." keeps its meaning.
         language: Language hint such as ``"hi"`` or ``"en-IN"``, if known.
         metadata: Free-form values for custom rules (call id, user tier, ...).
     """
 
     history: Sequence[Mapping[str, Any]] = ()
+    reply_so_far: str = ""
     language: str | None = None
     metadata: Mapping[str, Any] = field(default_factory=dict[str, Any])
 

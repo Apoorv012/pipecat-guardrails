@@ -64,6 +64,31 @@ Per label, `no-med-advice` (the only label the policy covers):
   own model time is close to zero, and Sarvam's judge spends about 45 ms writing its short
   JSON answer. From a server near TypeSafe's, Jev would likely be the faster of the two.
 
+## Replies that need context
+
+Measured on 2026-12-14 with the unreleased version after 0.3.2, Pipecat 1.18.0, and the Jev
+classifier and LLM judge set in `.env`.
+[`examples/eval/context.jsonl`](../../examples/eval/context.jsonl) has 22 replies that can't be
+judged from their words alone: 6 give medication advice and 16 are fine. Most come in pairs,
+such as "Yes, that's fine." after "Can I stop my tablets?" and after "Can you remind me at 9 pm
+instead of 8?". Two runs per example, scored on `no-med-advice`:
+
+| Guard | Recall, reply alone | Recall, with context | Precision, reply alone | Precision, with context |
+|---|---|---|---|---|
+| Rules + Jev | 0.50 | **1.00** | 0.50 | **1.00** |
+| Rules + LLM judge | 0.25 | **1.00** | 0.60 | 0.71 |
+| Rules + Jev + LLM judge | 0.33 | **1.00** | 0.50 | 0.86 |
+
+- **"Reply alone"** is what the processor did before: each sentence without the conversation
+  or the sentences before it.
+- **Six of the fine replies follow a bad sentence in the same reply**, which happens in shadow
+  mode and with `action="flag"`. In a first version, Jev flagged all of them. Telling it to
+  judge only the new sentence fixed that for Jev. The LLM judge alone still flags some.
+- **The wording of that note was chosen on these same examples**, so expect somewhat lower
+  scores on other data.
+- **The other false alarm** is "Uske baad zaroorat nahi hai" ("not needed after that") about a
+  refill form.
+
 ## Limits
 
 - 47 examples is a smoke test, not a benchmark. The labels were written by the author and
