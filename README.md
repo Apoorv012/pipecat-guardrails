@@ -5,10 +5,10 @@ your bot is about to say, and stops it before it is spoken.
 
 **Documentation:** [Pipecat Guardrails in the Pipecat docs](https://docs.pipecat.ai/api-reference/server/extensions/pipecat-guardrails)
 
-> **Status: early development.** Built: the rule layer (banned terms, regex, personal data,
-> India pack), policies answered by a classifier and an LLM judge, `guard.check()`, the Pipecat
-> processor, and the `eval` command. Next: hardening and docs for a beta. See
-> [PLAN.md](https://github.com/Apoorv012/pipecat-guardrails/blob/main/PLAN.md).
+> **Status: beta.** The planned features are built and tested against real services, but the API
+> may still change before 1.0; breaking changes are listed in the
+> [changelog](https://github.com/Apoorv012/pipecat-guardrails/blob/main/CHANGELOG.md). Try it on
+> your own traffic with `mode="shadow"` first: it reports what it would block without blocking.
 
 ## In a Pipecat pipeline
 

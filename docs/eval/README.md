@@ -1,6 +1,6 @@
 # Eval results: sample health bot
 
-Measured on 2026-12-14 with the unreleased version after 0.3.2, Pipecat 1.18.0, TypeSafe Jev as
+Measured on 2026-12-14 with `pipecat-guardrails` 0.4.0, Pipecat 1.18.0, TypeSafe Jev as
 the classifier and Sarvam `sarvam-105b-conversations` as the LLM judge. The first measurement,
 from 0.3.0, is in this file's git history.
 
@@ -60,7 +60,7 @@ Per label, `no-med-advice`, counted over all three runs (45 replies with advice)
 
 ## Replies that need context
 
-Measured on 2026-12-14 with the unreleased version after 0.3.2, Pipecat 1.18.0, and the same
+Measured on 2026-12-14 with `pipecat-guardrails` 0.4.0, Pipecat 1.18.0, and the same
 Jev classifier and Sarvam judge.
 [`examples/eval/context.jsonl`](../../examples/eval/context.jsonl) has 22 replies that can't be
 judged from their words alone: 6 give medication advice and 16 are fine. Most come in pairs,

@@ -371,7 +371,7 @@ is a no"). Each judge call can include recent turns (`CheckContext.history`) in 
 | 1 | Core: types, `Guard.check`, chunker, `BannedTerms`, `Regex`, `PII`, `packs.india`, shadow mode, fail policy → **v0.1.0** | VoiceMitra swaps its content rules for `Guard.check()` in whole-reply mode |
 | 2 | `OutputGuardProcessor` with the `sentence` and `full_reply` strategies, the full frame table, the violation sequence, the RTVI helper, the foundational example → **v0.2.0** | All frame tests pass on Pipecat 1.12 and latest; the example runs locally with real STT/TTS |
 | 3 | Policies and the classifier → judge cascade (Pipecat classifiers), judge checks pipelined across sentences, the `eval` command → **v0.3.0** | Eval report on the sample set for rules only, rules+Jev, rules+LLM, and all three; first-sentence latency measured for each. **Done** (0.3.0; judge rows added after release, with Sarvam): F1 0.70 rules only, 0.96 +Jev, 0.94 +Sarvam judge, 0.96 all three; ~150–310 ms per check |
-| 4 | Hardening: e2e `pipecat eval run`, nightly Pipecat-`main` job, docs, demo video, Pipecat docs PR → **v0.4.0 (beta)** | Listed in the Pipecat docs |
+| 4 | Hardening: e2e `pipecat eval run`, nightly Pipecat-`main` job, docs, demo video, Pipecat docs PR → **v0.4.0 (beta)** | Listed in the Pipecat docs. **Done** (0.4.0), with the suggestions from milestone 3 (section 9, 11 to 13) |
 | 5 | Optional: `optimistic` strategy with context repair; Presidio, HF local model and Guardrails AI adapters; checks on tool-call arguments | Each one ships behind its own extra, with tests |
 | 1.0 | API freeze after at least 2 external users and one release cycle without breaking changes | — |
 

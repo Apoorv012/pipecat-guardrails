@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
+The first beta. The classifier and judge can now see the conversation, and the processor reports
+failed checks and timings.
+
+**Upgrading:** nothing in your code has to change. With policies and the default `sentence`
+strategy, the classifier and judge now also get the earlier sentences of the reply, so expect
+slightly more tokens per check. Pass `llm_context=` to add the conversation.
+
 ### Added
 - `OutputGuardProcessor(guard, llm_context=context)`: the classifier and judge see the recent
   conversation in a pipeline, so "Yes, that's fine." can be judged by the question it answers.
@@ -183,7 +192,8 @@ classifier / LLM-judge layers come in later releases.
 ### Added
 - Package structure, CI and release workflow. No guardrail functionality yet.
 
-[Unreleased]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Apoorv012/pipecat-guardrails/compare/v0.2.1...v0.3.0
